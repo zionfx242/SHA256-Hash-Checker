@@ -1,0 +1,71 @@
+# --- Verify SHA-256 for a file in (or under) the current user's Downloads ---
+
+# Get the current user's Downloads folder (PS 5.1 safe)
+try {
+    $downloads = (New-Object -ComObject Shell.Application).Namespace('shell:Downloads').Self.Path
+} catch {
+    $downloads = Join-Path $env:USERPROFILE 'Downloads'
+}
+
+# Prompt for file name or full path
+$inputName = Read-Host "Enter the file name (e.g. setup.msi) OR a full path"
+
+# Prompt for expected SHA256; normalize (remove spaces, uppercase)
+$expected = Read-Host "Enter the expected SHA256 hash"
+$expected = ($expected -replace '\s','').ToUpper()
+
+# Resolve the file path
+function Resolve-TargetPath {
+    param([string]$NameOrPath, [string]$DownloadsRoot)
+
+    # If user gave a rooted/full path and it exists, use it
+    if ([System.IO.Path]::IsPathRooted($NameOrPath) -and (Test-Path -LiteralPath $NameOrPath)) {
+        return (Resolve-Path -LiteralPath $NameOrPath).Path
+    }
+
+    # Try directly in Downloads
+    $candidate = Join-Path $DownloadsRoot $NameOrPath
+    if (Test-Path -LiteralPath $candidate) {
+        return (Resolve-Path -LiteralPath $candidate).Path
+    }
+
+    # Search recursively under Downloads by file name (case-insensitive)
+    $matches = Get-ChildItem -LiteralPath $DownloadsRoot -Recurse -Force -File -ErrorAction SilentlyContinue |
+               Where-Object { $_.Name -ieq $NameOrPath }
+
+    if ($matches.Count -eq 1) { return $matches[0].FullName }
+    elseif ($matches.Count -gt 1) {
+        Write-Host "Found multiple matches in Downloads:" -ForegroundColor Yellow
+        for ($i=0; $i -lt $matches.Count; $i++) { Write-Host "[$($i+1)] $($matches[$i].FullName)" }
+        $choice = Read-Host "Enter the number to use"
+        if ($choice -as [int] -and $choice -ge 1 -and $choice -le $matches.Count) {
+            return $matches[[int]$choice - 1].FullName
+        }
+    }
+
+    return $null
+}
+
+$target = Resolve-TargetPath -NameOrPath $inputName -DownloadsRoot $downloads
+if (-not $target) {
+    Write-Host "❌ File not found. Checked: $downloads (including subfolders). You can also paste a full path." -ForegroundColor Red
+    return
+}
+
+# Compute and compare SHA256
+try {
+    $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToUpper()
+} catch {
+    Write-Host "❌ Failed to read file hash: $($_.Exception.Message)" -ForegroundColor Red
+    return
+}
+
+Write-Host "`nFile:     $target"
+Write-Host "Expected: $expected"
+Write-Host "Actual:   $actual`n"
+
+if ($actual -eq $expected) {
+    Write-Host "✅ Hash verified successfully — file is authentic." -ForegroundColor Green
+} else {
+    Write-Host "❌ Hash mismatch! File may be corrupted or tampered with." -ForegroundColor Red
+}
